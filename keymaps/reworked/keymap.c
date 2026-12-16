@@ -4113,6 +4113,15 @@ void keyboard_post_init_user(void) {
     gpio_set_pin_output(GP25);
     gpio_write_pin_high(GP25);
 
+#ifdef OLED_ENABLE
+    // QMK first initializes the OLED before this hook. Retry once after power-up
+    // if the panel was not ready at that point.
+    if (!is_oled_on()) {
+        wait_ms(100);
+        oled_init(OLED_ROTATION_0);
+    }
+#endif
+
 #ifdef SELECTOR_BTN_PIN
     gpio_set_pin_input_high(SELECTOR_BTN_PIN);
 #endif
@@ -4137,7 +4146,8 @@ void keyboard_post_init_user(void) {
 
 #ifdef OLED_ENABLE
 oled_rotation_t oled_init_user(oled_rotation_t rotation) {
-    return rotation;
+    (void)rotation;
+    return OLED_ROTATION_180;
 }
 #endif
 
