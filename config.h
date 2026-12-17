@@ -36,7 +36,7 @@
 #define I2C1_SCL_PIN GP3
 // Use standard-mode I2C for reliable SSD1306 startup.
 #define I2C1_CLOCK_SPEED 100000
-#define OLED_DISPLAY_88x48
+#define OLED_DISPLAY_132x32
 #define OLED_IC OLED_IC_SSD1306
 #define OLED_DISPLAY_ADDRESS 0x3C
 #define OLED_TIMEOUT 0
