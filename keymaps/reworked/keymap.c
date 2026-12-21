@@ -42,7 +42,7 @@
 #define OLED_HOLD_MS           450
 #define CLEAR_EEPROM_HOLD_MS   3000
 #define VIA_LAYER_SLOT_COUNT   9
-#define REWORKED_LAYOUT_VERSION 9
+#define REWORKED_LAYOUT_VERSION 10
 #define ENCODER_HELP_HOLD_MS   700
 #define ENCODER_HELP_SHOW_MS   2500
 #define RGB_FRAME_WANDER_SHOW_MS 900
@@ -425,6 +425,9 @@ enum via_custom_value {
     id_via_gap_brightness     = 12,
     id_via_gap_effect         = 13,
     id_via_gap_effect_speed   = 14,
+    id_via_encoder_ccw        = 15,
+    id_via_encoder_cw         = 16,
+    id_via_encoder_press      = 17,
 };
 
 #define VIA_CUSTOM_CHANNEL_ID 1
@@ -443,6 +446,9 @@ typedef struct {
     uint8_t      frame_effect[VIA_LAYER_SLOT_COUNT];
     uint8_t      frame_speed[VIA_LAYER_SLOT_COUNT];
     hsv_config_t frame_palette[VIA_LAYER_SLOT_COUNT];
+    uint16_t     encoder_ccw[_LAYER_COUNT];
+    uint16_t     encoder_cw[_LAYER_COUNT];
+    uint16_t     encoder_press[_LAYER_COUNT];
 } via_user_config_t;
 
 static via_user_config_t via_user_config;
@@ -1325,6 +1331,12 @@ static void set_via_config_defaults(void) {
         via_user_config.frame_palette[i] = via_default_frame_palette[i];
     }
 
+    for (uint8_t i = 0; i < _LAYER_COUNT; i++) {
+        via_user_config.encoder_ccw[i] = KC_TRNS;
+        via_user_config.encoder_cw[i] = KC_TRNS;
+        via_user_config.encoder_press[i] = KC_TRNS;
+    }
+
     apply_via_runtime_config();
 }
 
@@ -1438,6 +1450,21 @@ static void via_config_set_value(uint8_t *data) {
                 apply_palette_entry(value_data[0]);
             }
             break;
+        case id_via_encoder_ccw:
+            if (value_data[0] < _LAYER_COUNT) {
+                via_user_config.encoder_ccw[value_data[0]] = ((uint16_t)value_data[1] << 8) | value_data[2];
+            }
+            break;
+        case id_via_encoder_cw:
+            if (value_data[0] < _LAYER_COUNT) {
+                via_user_config.encoder_cw[value_data[0]] = ((uint16_t)value_data[1] << 8) | value_data[2];
+            }
+            break;
+        case id_via_encoder_press:
+            if (value_data[0] < _LAYER_COUNT) {
+                via_user_config.encoder_press[value_data[0]] = ((uint16_t)value_data[1] << 8) | value_data[2];
+            }
+            break;
     }
 }
 
@@ -1516,6 +1543,27 @@ static void via_config_get_value(uint8_t *data) {
         case id_via_layer_brightness:
             if (value_data[0] < VIA_LAYER_SLOT_COUNT) {
                 value_data[1] = via_user_config.layer_palette[value_data[0]].val;
+            }
+            break;
+        case id_via_encoder_ccw:
+            if (value_data[0] < _LAYER_COUNT) {
+                uint16_t code = via_user_config.encoder_ccw[value_data[0]];
+                value_data[1] = (code >> 8) & 0xFF;
+                value_data[2] = code & 0xFF;
+            }
+            break;
+        case id_via_encoder_cw:
+            if (value_data[0] < _LAYER_COUNT) {
+                uint16_t code = via_user_config.encoder_cw[value_data[0]];
+                value_data[1] = (code >> 8) & 0xFF;
+                value_data[2] = code & 0xFF;
+            }
+            break;
+        case id_via_encoder_press:
+            if (value_data[0] < _LAYER_COUNT) {
+                uint16_t code = via_user_config.encoder_press[value_data[0]];
+                value_data[1] = (code >> 8) & 0xFF;
+                value_data[2] = code & 0xFF;
             }
             break;
     }
@@ -3881,8 +3929,55 @@ case TXT_EDT:
     return true;
 }
 
+static void exec_ninekey_keycode(uint16_t keycode) {
+    if (keycode == KC_NO || keycode == KC_TRNS) return;
+
+#ifdef DYNAMIC_KEYMAP_MACRO_ENABLE
+    if (keycode >= QK_MACRO_0 && keycode <= QK_MACRO_15) {
+        dynamic_keymap_macro_send(keycode - QK_MACRO_0);
+        return;
+    }
+#endif
+
+    if (keycode >= QK_TO && keycode <= QK_TO_MAX) {
+        uint8_t target = QK_TO_GET_LAYER(keycode);
+        if (target < _LAYER_COUNT) {
+            selector_target = target;
+            select_cursor = slot_for_layer(target);
+            layer_move(target);
+        }
+        return;
+    }
+
+    if ((keycode >= SEL_BASE && keycode <= WIN_6) || (keycode >= TXT_ACT && keycode <= WRK_SYNC)) {
+        keyrecord_t fake = {0};
+        fake.event.pressed = true;
+        process_record_user(keycode, &fake);
+        fake.event.pressed = false;
+        process_record_user(keycode, &fake);
+        return;
+    }
+
+    tap_code16(keycode);
+}
+
 bool encoder_update_user(uint8_t index, bool clockwise) {
     (void)index;
+
+    if (encoder_btn_pressed) {
+        encoder_btn_rotated = true;
+    }
+
+#ifdef VIA_ENABLE
+    uint8_t enc_layer = active_layer_raw();
+    if (enc_layer < _LAYER_COUNT) {
+        uint16_t custom_enc = clockwise ? via_user_config.encoder_cw[enc_layer] : via_user_config.encoder_ccw[enc_layer];
+        if (custom_enc != KC_TRNS) {
+            exec_ninekey_keycode(custom_enc);
+            return false;
+        }
+    }
+#endif
 
     switch (active_layer_raw()) {
         case _BASE:
@@ -3984,12 +4079,23 @@ void matrix_scan_user(void) {
     update_game_tilt_arrows();
 
 #ifdef ENCODER_BTN_PIN
+    static uint8_t encoder_btn_mo_layer = UINT8_MAX;
+    static bool encoder_btn_combo_used = false;
     encoder_btn_pressed = (gpio_read_pin(ENCODER_BTN_PIN) == 0);
 
     if (encoder_btn_pressed && !encoder_btn_was_pressed) {
         encoder_btn_rotated = false;
+        encoder_btn_combo_used = false;
 
-        if (active_layer_raw() == _TEXT && text_selection_pending_copy) {
+#    ifdef VIA_ENABLE
+        uint8_t cur_layer = active_layer_raw();
+        uint16_t press_code = cur_layer < _LAYER_COUNT ? via_user_config.encoder_press[cur_layer] : KC_TRNS;
+        bool use_default_press = (press_code == KC_TRNS);
+#    else
+        bool use_default_press = true;
+#    endif
+
+        if (use_default_press && active_layer_raw() == _TEXT && text_selection_pending_copy) {
             tap_code16(C(KC_C));
             text_selection_pending_copy = false;
 
@@ -3999,6 +4105,15 @@ void matrix_scan_user(void) {
         } else {
             encoder_help_started = timer_read32() | 1;
             encoder_help_fired = false;
+#    ifdef VIA_ENABLE
+            if (press_code >= QK_MOMENTARY && press_code <= QK_MOMENTARY_MAX) {
+                uint8_t target = QK_MOMENTARY_GET_LAYER(press_code);
+                if (target < _LAYER_COUNT) {
+                    encoder_btn_mo_layer = target;
+                    layer_on(target);
+                }
+            }
+#    endif
         }
     }
 
@@ -4011,8 +4126,21 @@ void matrix_scan_user(void) {
     }
 
     if (!encoder_btn_pressed && encoder_btn_was_pressed) {
+#    ifdef VIA_ENABLE
+        if (encoder_btn_mo_layer != UINT8_MAX) {
+            layer_off(encoder_btn_mo_layer);
+            encoder_btn_mo_layer = UINT8_MAX;
+        } else if (!encoder_help_fired && !encoder_btn_rotated && !encoder_btn_combo_used) {
+            uint8_t cur_layer = active_layer_raw();
+            uint16_t press_code = cur_layer < _LAYER_COUNT ? via_user_config.encoder_press[cur_layer] : KC_TRNS;
+            if (press_code != KC_TRNS && press_code != KC_NO && !(press_code >= QK_MOMENTARY && press_code <= QK_MOMENTARY_MAX)) {
+                exec_ninekey_keycode(press_code);
+            }
+        }
+#    endif
         encoder_help_started = 0;
         encoder_btn_rotated = false;
+        encoder_btn_combo_used = false;
     }
 
     encoder_btn_was_pressed = encoder_btn_pressed;
@@ -4030,6 +4158,9 @@ void matrix_scan_user(void) {
 
     if (clear_buttons_pressed) {
         oled_toggle_combo_used = true;
+#    ifdef ENCODER_BTN_PIN
+        encoder_btn_combo_used = true;
+#    endif
 
         if (button_clear_started == 0) {
             button_clear_started = timer_read32() | 1;
